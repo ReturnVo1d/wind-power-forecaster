@@ -1,0 +1,5 @@
+/__pycache__
+/best_model.pt
+/checkpoints
+/datesets
+/logs
