@@ -19,31 +19,35 @@ import test_process
 def get_args():
     parser = argparse.ArgumentParser(description='TSMixer Wind Power Prediction')
     
-    # 基础配置
+    # --- 基础训练配置 ---
     parser.add_argument('--seq_len', type=int, default=72, help='历史回顾窗口')
     parser.add_argument('--pred_len', type=int, default=72, help='预测未来窗口')
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--epochs', type=int, default=300)
-    parser.add_argument('--patience', type=int, default=15)
+    parser.add_argument('--patience', type=int, default=15, help='早停耐心值')
     parser.add_argument('--lr', type=float, default=0.001)
     
-    # 额定功率参数 (静态变量 & 准确率计算)
+    # --- 【新增】学习率调度器参数 ---
+    parser.add_argument('--use_scheduler', action='store_true', help='是否启用学习率自动衰减')
+    parser.add_argument('--sched_patience', type=int, default=5, help='调度器耐心值(需小于patience)')
+    parser.add_argument('--sched_factor', type=float, default=0.5, help='学习率衰减因子')
+
+    # --- 额定功率与指标参数 ---
     parser.add_argument('--capacity', type=float, default=0, help='风机额定功率(KW)')
-
-    # Loss 选择参数
-    parser.add_argument('--loss', type=str, default='mse', 
-                        help='选择损失函数: mse, mae, huber, smooth_l1, mixed')
-
-    # 归一化开关
+    parser.add_argument('--loss', type=str, default='mse', help='选择损失函数: mse, mae, mixed等')
     parser.add_argument('--use_norm', action='store_true', help='是否使用归一化')
 
-    # 通道配置
+    # --- 【关键修复】模型架构参数 (确保与TSMixerExt默认及测试脚本同步) ---
     parser.add_argument('--input_channels', type=int, default=1)
     parser.add_argument('--extra_channels', type=int, default=5)
     parser.add_argument('--static_channels', type=int, default=1)
     parser.add_argument('--hidden_channels', type=int, default=32)
+    parser.add_argument('--num_blocks', type=int, default=2)
+    parser.add_argument('--dropout', type=float, default=0.1)
+    # 明确结构参数，防止测试时因默认值不同(True/False)报错
+    parser.add_argument('--normalize_before', type=bool, default=False, help='是否使用Pre-Norm')
+    parser.add_argument('--norm_type', type=str, default='layer', choices=['layer', 'batch'])
     
-    # 路径
     parser.add_argument('--data_path', type=str, default='2021031606_TimeXer.csv')
     
     return parser.parse_args()
@@ -61,10 +65,10 @@ def main():
     last_model_path = os.path.join(run_dir, "last_model.pth")
     args.model_save_path = best_model_path 
     
-    print(f"Using device: {device}")
-    print(f"Experiment Dir: {run_dir}")
-    print(f"Capacity: {args.capacity} MW")
+    print(f"Using device: {device} | Experiment Dir: {run_dir}")
+    print(f"Capacity: {args.capacity} KW | Scheduler: {args.use_scheduler}")
     
+    # 将包含所有架构信息的 args 保存到 config.json
     with open(os.path.join(run_dir, "config.json"), 'w') as f:
         json.dump(vars(args), f, indent=4)
 
@@ -77,25 +81,19 @@ def main():
 
     train_size = int(len(raw_data) * 0.8)
     train_data = raw_data[:train_size] 
-    test_data = raw_data[train_size:]  
+    test_data = raw_data[train_size:] 
 
-    # ================= 归一化处理 =================
     scaler = None
     if args.use_norm:
         print("Applying Standardization...")
-        scaler = StandardScaler()
-        scaler.fit(train_data) 
-        
+        scaler = StandardScaler().fit(train_data) 
         train_data = scaler.transform(train_data)
         test_data = scaler.transform(test_data)
-        
         with open(os.path.join(run_dir, "scaler.pkl"), "wb") as f:
             pickle.dump(scaler, f)
 
-    # ================= DataLoader =================
     train_dataset = WindPowerDataset(train_data, args.seq_len, args.pred_len, args.static_channels, 0)
     test_dataset = WindPowerDataset(test_data, args.seq_len, args.pred_len, args.static_channels, 0) 
-
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False)
 
@@ -108,82 +106,76 @@ def main():
         static_channels=args.static_channels,
         output_channels=1,
         hidden_channels=args.hidden_channels,
-        num_blocks=2,
-        dropout_rate=0.1,
-        activation_fn="relu"
+        num_blocks=args.num_blocks,
+        dropout_rate=args.dropout,
+        normalize_before=args.normalize_before,
+        norm_type=args.norm_type
     ).to(device)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     
+    # --- 【新增】调度器逻辑 ---
+    scheduler = None
+    if args.use_scheduler:
+        print(f"Init Scheduler: factor={args.sched_factor}, patience={args.sched_patience}")
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode='min', factor=args.sched_factor, 
+            patience=args.sched_patience, verbose=True
+        )
+
     try:
         criterion = LossFactory.get_loss(args.loss)
     except ValueError as e:
-        print(e)
-        return
+        print(e); return
 
     early_stopping = EarlyStopping(patience=args.patience, verbose=True, path=best_model_path)
 
     # ================= 训练循环 =================
-    print(f"Starting training for {args.epochs} epochs with {args.loss} loss...")
     for epoch in range(args.epochs):
-        # --- Train ---
         model.train()
         train_loss = 0
         for x_hist, x_ex_hist, x_ex_fut, x_stat, y in train_loader:
             x_hist, x_ex_hist, x_ex_fut, x_stat, y = [t.to(device) for t in [x_hist, x_ex_hist, x_ex_fut, x_stat, y]]
-
             optimizer.zero_grad()
-            prediction = model(x_hist, x_ex_hist, x_ex_fut, x_stat)
-            loss = criterion(prediction, y)
+            loss = criterion(model(x_hist, x_ex_hist, x_ex_fut, x_stat), y)
             loss.backward()
             optimizer.step()
             train_loss += loss.item()
         
-        avg_train_loss = train_loss / len(train_loader)
-
         # --- Validation ---
         model.eval()
-        val_loss = 0 
-        total_se_real = 0 
-        total_samples = 0
-        
+        val_loss, total_se_real, total_samples = 0, 0, 0
         with torch.no_grad():
             for x_hist, x_ex_hist, x_ex_fut, x_stat, y in val_loader:
                 x_hist, x_ex_hist, x_ex_fut, x_stat, y = [t.to(device) for t in [x_hist, x_ex_hist, x_ex_fut, x_stat, y]]
-
                 preds = model(x_hist, x_ex_hist, x_ex_fut, x_stat)
+                val_loss += criterion(preds, y).item()
                 
-                v_loss = criterion(preds, y)
-                val_loss += v_loss.item()
+                # 反归一化
+                p_real = scaler.inverse_transform_column(preds.cpu().numpy(), -1) if scaler else preds.cpu().numpy()
+                y_real = scaler.inverse_transform_column(y.cpu().numpy(), -1) if scaler else y.cpu().numpy()
                 
-                # 反归一化计算真实指标
-                if args.use_norm and scaler is not None:
-                    preds_real = scaler.inverse_transform_column(preds.cpu().numpy(), -1)
-                    y_real = scaler.inverse_transform_column(y.cpu().numpy(), -1)
-                else:
-                    preds_real = preds.cpu().numpy()
-                    y_real = y.cpu().numpy()
-                
-                total_se_real += np.sum((preds_real - y_real) ** 2)
+                p_real[p_real < 0] = 0
+                total_se_real += np.sum((p_real - y_real) ** 2)
                 total_samples += y.numel()
 
         avg_val_loss = val_loss / len(val_loader)
         real_rmse = np.sqrt(total_se_real / total_samples)
-        # 计算准确率: 1 - RMSE / Capacity
-        accuracy = (1 - (real_rmse / args.capacity)) * 100
+        cap = args.capacity if args.capacity > 0 else 1.0
+        accuracy = (1 - (real_rmse / cap)) * 100
+        cur_lr = optimizer.param_groups[0]['lr']
 
-        print(f"Epoch {epoch+1} | Loss: {avg_val_loss:.5f} | RMSE: {real_rmse:.4f} | Acc: {accuracy:.2f}%")
+        print(f"Epoch {epoch+1} | Val Loss: {avg_val_loss:.5f} | RMSE: {real_rmse:.4f} | Acc: {accuracy:.2f}% | LR: {cur_lr:.6f}")
+
+        # 更新调度器
+        if scheduler:
+            scheduler.step(avg_val_loss)
 
         early_stopping(avg_val_loss, model)
         if early_stopping.early_stop:
-            print("Early stopping triggered!")
-            break
+            print("Early stopping triggered!"); break
 
-    # ================= 结束处理 =================
     torch.save(model.state_dict(), last_model_path)
-    print(f"Last model saved to {last_model_path}")
-    print(f"Best model saved to {best_model_path}")
-
     print("\nInvoking final test process...")
     test_process.final_test(args)
 
