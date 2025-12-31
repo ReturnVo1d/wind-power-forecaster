@@ -30,7 +30,7 @@ for loss in "${LOSSES[@]}"; do
         --pred_len 24 \
         --batch_size 32 \
         --epochs 300 \
-        --patience 30 \
+        --patience 5 \
         --lr 0.001 \
         --input_channels 1 \
         --extra_channels 5 \
@@ -40,6 +40,8 @@ for loss in "${LOSSES[@]}"; do
         --loss $loss \
         --capacity 99000 \
         --use_norm \
+        --hidden_channels 128\
+        --num_blocks 4\
         --use_scheduler > "logs/train_${loss}.log" 2>&1 &
         
     # 暂停 5 秒，防止不同任务生成的时间戳文件夹重名

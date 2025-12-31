@@ -18,7 +18,7 @@ class WindPowerDataset(Dataset):
         window_end = idx + self.seq_len
         pred_end = window_end + self.pred_len
         
-        # 数据切片逻辑：假设最后一列是OT，前面是外生变量
+        # 数据切片逻辑：最后一列是OT，前面是外生变量
         x_hist = self.data[window_start:window_end, -1:] 
         x_extra_hist = self.data[window_start:window_end, :-1]
         x_extra_future = self.data[window_end:pred_end, :-1]

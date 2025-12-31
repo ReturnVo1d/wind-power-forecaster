@@ -11,7 +11,7 @@ import json
 from datetime import datetime
 
 # 导入自定义模块
-from utils import EarlyStopping, StandardScaler
+from utils import EarlyStopping, StandardScaler, Logger 
 from dataset import WindPowerDataset
 from losses import LossFactory
 import test_process
@@ -27,7 +27,7 @@ def get_args():
     parser.add_argument('--patience', type=int, default=15, help='早停耐心值')
     parser.add_argument('--lr', type=float, default=0.001)
     
-    # --- 【新增】学习率调度器参数 ---
+    # --- 学习率调度器参数 ---
     parser.add_argument('--use_scheduler', action='store_true', help='是否启用学习率自动衰减')
     parser.add_argument('--sched_patience', type=int, default=5, help='调度器耐心值(需小于patience)')
     parser.add_argument('--sched_factor', type=float, default=0.5, help='学习率衰减因子')
@@ -37,14 +37,13 @@ def get_args():
     parser.add_argument('--loss', type=str, default='mse', help='选择损失函数: mse, mae, mixed等')
     parser.add_argument('--use_norm', action='store_true', help='是否使用归一化')
 
-    # --- 【关键修复】模型架构参数 (确保与TSMixerExt默认及测试脚本同步) ---
+    # --- 模型架构参数 ---
     parser.add_argument('--input_channels', type=int, default=1)
     parser.add_argument('--extra_channels', type=int, default=5)
     parser.add_argument('--static_channels', type=int, default=1)
     parser.add_argument('--hidden_channels', type=int, default=32)
     parser.add_argument('--num_blocks', type=int, default=2)
     parser.add_argument('--dropout', type=float, default=0.1)
-    # 明确结构参数，防止测试时因默认值不同(True/False)报错
     parser.add_argument('--normalize_before', type=bool, default=False, help='是否使用Pre-Norm')
     parser.add_argument('--norm_type', type=str, default='layer', choices=['layer', 'batch'])
     
@@ -61,19 +60,23 @@ def main():
     run_dir = os.path.join("checkpoints", timestamp)
     os.makedirs(run_dir, exist_ok=True)
     
+    # 初始化 Logger
+    log_path = os.path.join(run_dir, "train.log")
+    logger = Logger(log_path)
+    
     best_model_path = os.path.join(run_dir, "best_model.pth")
     last_model_path = os.path.join(run_dir, "last_model.pth")
     args.model_save_path = best_model_path 
     
-    print(f"Using device: {device} | Experiment Dir: {run_dir}")
-    print(f"Capacity: {args.capacity} KW | Scheduler: {args.use_scheduler}")
+    logger.info(f"Using device: {device} | Experiment Dir: {run_dir}")
+    logger.info(f"Capacity: {args.capacity} KW | Scheduler: {args.use_scheduler}")
     
-    # 将包含所有架构信息的 args 保存到 config.json
     with open(os.path.join(run_dir, "config.json"), 'w') as f:
         json.dump(vars(args), f, indent=4)
 
     # ================= 数据准备 =================
     if not os.path.exists(args.data_path):
+        logger.info(f"FileNotFoundError: 找不到数据文件: {args.data_path}")
         raise FileNotFoundError(f"找不到数据文件: {args.data_path}")
     
     df = pd.read_csv(args.data_path)
@@ -85,13 +88,14 @@ def main():
 
     scaler = None
     if args.use_norm:
-        print("Applying Standardization...")
+        logger.info("Applying Standardization...")
         scaler = StandardScaler().fit(train_data) 
         train_data = scaler.transform(train_data)
         test_data = scaler.transform(test_data)
         with open(os.path.join(run_dir, "scaler.pkl"), "wb") as f:
             pickle.dump(scaler, f)
 
+    # Dataloader 等设置保持不变...
     train_dataset = WindPowerDataset(train_data, args.seq_len, args.pred_len, args.static_channels, 0)
     test_dataset = WindPowerDataset(test_data, args.seq_len, args.pred_len, args.static_channels, 0) 
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
@@ -114,10 +118,9 @@ def main():
 
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     
-    # --- 【新增】调度器逻辑 ---
     scheduler = None
     if args.use_scheduler:
-        print(f"Init Scheduler: factor={args.sched_factor}, patience={args.sched_patience}")
+        logger.info(f"Init Scheduler: factor={args.sched_factor}, patience={args.sched_patience}")
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode='min', factor=args.sched_factor, 
             patience=args.sched_patience, verbose=True
@@ -126,11 +129,13 @@ def main():
     try:
         criterion = LossFactory.get_loss(args.loss)
     except ValueError as e:
-        print(e); return
+        logger.info(str(e))
+        return
 
-    early_stopping = EarlyStopping(patience=args.patience, verbose=True, path=best_model_path)
+    early_stopping = EarlyStopping(patience=args.patience, verbose=True, path=best_model_path, trace_func=logger.info)
 
     # ================= 训练循环 =================
+    logger.info(f"Starting training for {args.epochs} epochs with {args.loss} loss...")
     for epoch in range(args.epochs):
         model.train()
         train_loss = 0
@@ -165,19 +170,28 @@ def main():
         accuracy = (1 - (real_rmse / cap)) * 100
         cur_lr = optimizer.param_groups[0]['lr']
 
-        print(f"Epoch {epoch+1} | Val Loss: {avg_val_loss:.5f} | RMSE: {real_rmse:.4f} | Acc: {accuracy:.2f}% | LR: {cur_lr:.6f}")
+        logger.info(f"Epoch {epoch+1} | Val Loss: {avg_val_loss:.5f} | RMSE: {real_rmse:.4f} | Acc: {accuracy:.2f}% | LR: {cur_lr:.6f}")
 
-        # 更新调度器
         if scheduler:
             scheduler.step(avg_val_loss)
 
         early_stopping(avg_val_loss, model)
         if early_stopping.early_stop:
-            print("Early stopping triggered!"); break
+            logger.info("Early stopping triggered!")
+            break
 
+    # ================= 训练结束，保存模型并开始测试 =================
     torch.save(model.state_dict(), last_model_path)
-    print("\nInvoking final test process...")
-    test_process.final_test(args)
+    
+    logger.info("\n" + "="*40)
+    logger.info("Training Finished. Starting Final Test Process...")
+    logger.info("="*40)
+    
+    try:
+        # 执行测试流程
+        test_process.final_test(args,logger=logger)
+    except Exception as e:
+        logger.info(f"ERROR during final test: {e}")
 
 if __name__ == "__main__":
     main()

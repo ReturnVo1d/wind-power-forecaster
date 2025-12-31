@@ -11,18 +11,26 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from dataset import WindPowerDataset
+from utils import Logger  # 确保导入 Logger
 
-def final_test(args):
+def final_test(args, logger=None):
     """
     独立测试函数：用于在训练结束后进行性能评估和可视化。
-    修改点：同步了所有TSMixerExt的模型架构参数，防止权重加载报错。
+    修改点：
+    1. 同步所有模型架构参数。
+    2. 支持 Logger 记录，将测试结果输出到实验文件夹的日志文件中。
     """
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"\n{'='*20} 开始最终独立测试 {'='*20}")
-    
-    # 自动定位运行目录和相关资源
+    # 自动定位运行目录
     run_dir = os.path.dirname(args.model_save_path)
-    print(f"Loading resources from: {run_dir}")
+    
+    # 如果外部没有传入 logger，则内部初始化一个指向实验目录的 logger
+    if logger is None:
+        log_path = os.path.join(run_dir, "train.log")
+        logger = Logger(log_path)
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    logger.info(f"\n{'='*20} 开始最终独立测试 {'='*20}")
+    logger.info(f"Loading resources from: {run_dir}")
 
     # ================= 数据准备 =================
     df = pd.read_csv(args.data_path)
@@ -38,19 +46,18 @@ def final_test(args):
     
     if args.use_norm:
         if os.path.exists(scaler_path):
-            print(f"Loading scaler from {scaler_path}...")
+            logger.info(f"Loading scaler from {scaler_path}...")
             with open(scaler_path, 'rb') as f:
                 scaler = pickle.load(f)
             test_data = scaler.transform(test_data)
         else:
-            print(f"Warning: use_norm is True but {scaler_path} not found!")
+            logger.info(f"Warning: use_norm is True but {scaler_path} not found!")
 
-    # 构造 DataLoader (静态特征输入置0)
+    # 构造 DataLoader
     test_dataset = WindPowerDataset(test_data, args.seq_len, args.pred_len, args.static_channels, 0)
     test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False)
 
     # ================= 模型初始化 =================
-    # 【核心修复】：同步所有架构参数，确保与训练时创建的模型结构100%一致
     model = TSMixerExt(
         sequence_length=args.seq_len,
         prediction_length=args.pred_len,
@@ -59,18 +66,19 @@ def final_test(args):
         static_channels=args.static_channels,
         output_channels=1,
         hidden_channels=args.hidden_channels,
-        num_blocks=args.num_blocks,      # 使用args中的配置
-        dropout_rate=args.dropout,       # 使用args中的配置
-        normalize_before=args.normalize_before, # 解决权重冲突的关键
-        norm_type=args.norm_type,               # 解决权重冲突的关键
+        num_blocks=args.num_blocks,
+        dropout_rate=args.dropout,
+        normalize_before=args.normalize_before,
+        norm_type=args.norm_type,
         activation_fn="relu"
     ).to(device)
 
     # 加载最优权重
     if os.path.exists(args.model_save_path):
-        print(f"Loading best model weights from {args.model_save_path}...")
+        logger.info(f"Loading best model weights from {args.model_save_path}...")
         model.load_state_dict(torch.load(args.model_save_path, map_location=device))
     else:
+        logger.info(f"Error: Model file {args.model_save_path} not found!")
         raise FileNotFoundError(f"Model file {args.model_save_path} not found!")
 
     model.eval()
@@ -79,7 +87,7 @@ def final_test(args):
     all_inputs = [] 
 
     # ================= 推理阶段 =================
-    print("Running inference...")
+    logger.info("Running inference...")
     with torch.no_grad():
         for x_hist, x_ex_hist, x_ex_fut, x_stat, y in test_loader:
             x_hist = x_hist.to(device)
@@ -100,31 +108,26 @@ def final_test(args):
 
     # 反归一化
     if args.use_norm and scaler is not None:
-        print("Applying inverse transform to predictions, targets and inputs...")
+        logger.info("Applying inverse transform to predictions, targets and inputs...")
         all_preds = scaler.inverse_transform_column(all_preds, -1)
         all_targets = scaler.inverse_transform_column(all_targets, -1)
-        # 输入序列通常也包含在反归一化范围内，用于可视化
         all_inputs = scaler.inverse_transform_column(all_inputs, -1)
 
-    # 物理约束：风电功率不会出现负值
-    print("Post-processing: Clamping negative predictions to 0...")
+    # 物理约束
+    logger.info("Post-processing: Clamping negative predictions to 0...")
     all_preds[all_preds < 0] = 0
 
     # ================= 计算各项指标 =================
-    # 1. MSE
     mse = np.mean((all_preds - all_targets) ** 2)
-    # 2. RMSE
     rmse = np.sqrt(mse)
-    # 3. MAE
     mae = np.mean(np.abs(all_preds - all_targets))
-    # 4. Accuracy (1 - RMSE/Capacity)
     capacity_denom = args.capacity if args.capacity > 0 else 1.0
     accuracy = (1 - (rmse / capacity_denom)) * 100
     
-    print(f"Final Test Global MSE: {mse:.4f}")
-    print(f"Final Test Global RMSE: {rmse:.4f}")
-    print(f"Final Test Global MAE: {mae:.4f}")
-    print(f"Final Test Global Accuracy: {accuracy:.2f}%")
+    logger.info(f"Final Test Global MSE: {mse:.4f}")
+    logger.info(f"Final Test Global RMSE: {rmse:.4f}")
+    logger.info(f"Final Test Global MAE: {mae:.4f}")
+    logger.info(f"Final Test Global Accuracy: {accuracy:.2f}%")
 
     # ================= 保存指标 =================
     metrics_dict = {
@@ -132,21 +135,19 @@ def final_test(args):
         "rmse": float(rmse),
         "mae": float(mae),
         "accuracy": float(accuracy),
-        "capacity_used": float(args.capacity),
-        "config": vars(args) # 同时保存配置副本
+        "capacity_used": float(args.capacity)
     }
     
     metrics_path = os.path.join(run_dir, "metrics.json")
     with open(metrics_path, 'w') as f:
         json.dump(metrics_dict, f, indent=4)
-    print(f"Metrics saved to: {metrics_path}")
+    logger.info(f"Metrics saved to: {metrics_path}")
 
     # ================= 可视化模块 =================
-    print("Generating visualization plots...")
+    logger.info("Generating visualization plots...")
     vis_dir = os.path.join(run_dir, "visualizations")
     os.makedirs(vis_dir, exist_ok=True)
 
-    # 选取均匀分布的样本进行展示
     num_samples = 6
     total_len = len(all_preds)
     sample_indices = np.linspace(0, total_len - 1, num_samples, dtype=int)
@@ -160,20 +161,15 @@ def final_test(args):
         local_acc = (1 - (local_rmse / capacity_denom)) * 100
 
         plt.figure(figsize=(12, 6))
-        
-        # 建立时间轴
         history_steps = np.arange(-args.seq_len, 0)
         future_steps = np.arange(0, args.pred_len)
 
-        # 绘制历史数据
         plt.plot(history_steps, input_seq, label='History (Input)', color='#1f77b4', linewidth=1.5)
-        # 绘制真实未来
         plt.plot(future_steps, target_seq, label='Ground Truth', color='#2ca02c', linewidth=2, marker='.')
-        # 绘制预测未来
         plt.plot(future_steps, pred_seq, label='Prediction', color='#d62728', linestyle='--', linewidth=2, marker='x')
 
         plt.title(f"Sample Index: {idx} | RMSE: {local_rmse:.2f} | Acc: {local_acc:.2f}%", fontsize=14)
-        plt.xlabel("Time Steps (Relative to Forecast Point)", fontsize=12)
+        plt.xlabel("Time Steps", fontsize=12)
         plt.ylabel("Wind Power Value", fontsize=12)
         plt.axvline(x=0, color='black', linestyle=':', alpha=0.8, label='Forecast Origin')
         plt.legend(loc='upper left')
@@ -183,5 +179,5 @@ def final_test(args):
         plt.savefig(save_path, bbox_inches='tight')
         plt.close()
         
-    print(f"Visualization plots saved to: {vis_dir}")
-    print(f"{'='*20} 测试结束 {'='*20}\n")
+    logger.info(f"Visualization plots saved to: {vis_dir}")
+    logger.info(f"{'='*20} 测试结束 {'='*20}\n")
