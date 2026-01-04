@@ -14,7 +14,7 @@ from datetime import datetime
 from utils import EarlyStopping, StandardScaler, Logger 
 from dataset import WindPowerDataset
 from losses import LossFactory
-import test_process
+import all_test.test as test
 
 def get_args():
     parser = argparse.ArgumentParser(description='TSMixer Wind Power Prediction')
@@ -189,7 +189,7 @@ def main():
     
     try:
         # 执行测试流程
-        test_process.final_test(args,logger=logger)
+        test.final_test(args,logger=logger)
     except Exception as e:
         logger.info(f"ERROR during final test: {e}")
 

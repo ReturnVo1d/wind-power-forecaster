@@ -1,3 +1,4 @@
+#多loss消融对比
 #!/bin/bash
 
 SCRIPT_PATH="train.py"
@@ -8,7 +9,7 @@ if [ ! -f "$SCRIPT_PATH" ]; then
     exit 1
 fi
 
-# 定义要对比的 Loss 列表
+# 对比的 Loss 列表
 LOSSES=( "huber" "smooth_l1")
 
 # 创建一个临时日志目录

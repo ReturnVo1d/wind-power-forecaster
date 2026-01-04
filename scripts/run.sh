@@ -1,3 +1,4 @@
+#短期预测
 #!/bin/bash
 
 SCRIPT_PATH="train.py"
@@ -17,11 +18,11 @@ python $SCRIPT_PATH \
     --patience 5 \
     --lr 0.001 \
     --input_channels 1 \
-    --extra_channels 5 \
+    --extra_channels 6 \
     --static_channels 1 \
     --hidden_channels 32 \
-    --data_path "datesets/2021031606_TimeXer.csv" \
+    --data_path "datasets/2021031606_TimeXer.csv" \
     --loss smooth_l1 \
-    --capacity 99000 \
+    --capacity  \
     # --use_norm \
     # --use_scheduler 
