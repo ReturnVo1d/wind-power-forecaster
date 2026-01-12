@@ -1,0 +1,6 @@
+wfid	plantname	cap
+655600	杨梅山风电场	99000
+
+
+ 
+

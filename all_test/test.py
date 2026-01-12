@@ -19,6 +19,7 @@ def final_test(args, logger=None):
     修改点：
     1. 同步所有模型架构参数。
     2. 支持 Logger 记录，将测试结果输出到实验文件夹的日志文件中。
+    3. 【新增】metrics.json 中包含场站编号和测试集起止时间。
     """
     # 自动定位运行目录
     run_dir = os.path.dirname(args.model_save_path)
@@ -34,11 +35,27 @@ def final_test(args, logger=None):
 
     # ================= 数据准备 =================
     df = pd.read_csv(args.data_path)
+    
+    # 【新增】解析场站编号 (假设 data_path 类似 "datasets/2021031606/2021031606.csv")
+    # 取倒数第二个路径分量作为编号，或者取文件名去掉后缀
+    try:
+        station_id = os.path.splitext(os.path.basename(args.data_path))[0]
+    except:
+        station_id = "unknown"
+
+    # 【新增】提取时间列并划分测试集时间范围
+    # 假设第一列是时间，读取并转换为字符串
+    time_col = df.iloc[:, 0].values
     raw_data = df.iloc[:, 1:].values.astype(float)
     
-    # 严格保持与训练脚本一致的测试集划分（后20%）
-    train_size = int(len(raw_data) * 0.8)
+    # 严格保持与训练脚本一致的测试集划分（后10%）
+    train_size = int(len(raw_data) * 0.8)+int(len(raw_data) * 0.1)
     test_data = raw_data[train_size:]
+    
+    # 获取测试集对应的时间切片
+    test_times = time_col[train_size:]
+    test_start_str = str(test_times[0])
+    test_end_str = str(test_times[-1])
     
     # ================= 归一化处理 =================
     scaler = None
@@ -131,6 +148,9 @@ def final_test(args, logger=None):
 
     # ================= 保存指标 =================
     metrics_dict = {
+        "station_id": station_id,          # 【新增】场站编号
+        "test_start_time": test_start_str, # 【新增】测试集开始时间
+        "test_end_time": test_end_str,     # 【新增】测试集结束时间
         "mse": float(mse),
         "rmse": float(rmse),
         "mae": float(mae),

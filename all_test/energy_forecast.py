@@ -1,4 +1,5 @@
 #部署状态的预测测试，一次输入同一起报时间的185个数据进行预测
+import sys
 import torch
 import pandas as pd
 import numpy as np
@@ -11,6 +12,10 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from torchtsmixer import TSMixerExt
+current_file_path = os.path.abspath(__file__)
+current_dir = os.path.dirname(current_file_path)
+project_root = os.path.dirname(current_dir)
+sys.path.append(project_root)
 from utils import Logger
 
 # ================= 配置 =================
@@ -18,8 +23,8 @@ TIME_STEP_HOURS = 6  # 时间步长 6小时
 
 def get_args():
     parser = argparse.ArgumentParser(description='TSMixer Forecast Evaluation')
-    parser.add_argument('--checkpoint_dir', type=str, default='checkpoints/1301110503', help='训练好的模型检查点目录')
-    parser.add_argument('--forecast_dir', default='datasets/1301110503/forecast',type=str, help='包含待预测CSV文件的目录')
+    parser.add_argument('--checkpoint_dir', type=str, default='checkpoints/20260108_173902', help='训练好的模型检查点目录')
+    parser.add_argument('--data_path', default='datasets/1110027/forecast',type=str, help='包含待预测CSV文件的目录')
     parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
     return parser.parse_args()
 
@@ -28,7 +33,7 @@ def run_evaluation():
     device = args_p.device
 
     # 1. 准备输出目录 (在 forecast_dir 下创建子文件夹)
-    output_dir = os.path.join(args_p.forecast_dir, "evaluation_outputs")
+    output_dir = os.path.join(args_p.checkpoint_dir, "evaluation_outputs")
     os.makedirs(output_dir, exist_ok=True)
     
     # 初始化日志
@@ -36,7 +41,7 @@ def run_evaluation():
     logger = Logger(log_path)
     logger.info(f"{'='*20} 开始电量偏差评估 {'='*20}")
     logger.info(f"模型来源: {args_p.checkpoint_dir}")
-    logger.info(f"数据来源: {args_p.forecast_dir}")
+    logger.info(f"数据来源: {args_p.data_path}")
     logger.info(f"结果输出: {output_dir}")
 
     # 2. 加载训练配置
@@ -76,7 +81,7 @@ def run_evaluation():
     model.eval()
 
     # 5. 遍历文件
-    files = sorted([f for f in os.listdir(args_p.forecast_dir) if f.endswith('.csv')])
+    files = sorted([f for f in os.listdir(args_p.data_path) if f.endswith('.csv')])
     if not files:
         logger.info("No CSV files found!")
         return
@@ -87,7 +92,7 @@ def run_evaluation():
     logger.info(f"Found {len(files)} files. Starting evaluation...")
 
     for file_name in files:
-        file_path = os.path.join(args_p.forecast_dir, file_name)
+        file_path = os.path.join(args_p.data_path, file_name)
         
         # 读取数据
         df = pd.read_csv(file_path)
@@ -100,13 +105,13 @@ def run_evaluation():
             norm_values = raw_values
 
         # 构造输入 Tensor
-        # Seq_len=1 (取第一行历史), Pred_len=184 (取全量未来天气)
+        # Seq_len=1 (取第一行历史), Pred_len=120 (取全量未来天气)
         x_hist = torch.tensor(norm_values[0:args.seq_len, -1:]).unsqueeze(0).float().to(device)
         x_ex_hist = torch.tensor(norm_values[0:args.seq_len, :-1]).unsqueeze(0).float().to(device)
         
         # 确保不会越界
         input_len = min(len(norm_values), args.pred_len)
-        x_ex_fut = torch.tensor(norm_values[:input_len, :-1]).unsqueeze(0).float().to(device)
+        x_ex_fut = torch.tensor(norm_values[args.seq_len : args.seq_len + args.pred_len, :-1]).unsqueeze(0).float().to(device)
         x_stat = torch.zeros((1, args.static_channels)).float().to(device)
 
         # 推理
@@ -115,7 +120,7 @@ def run_evaluation():
             preds_np = preds.cpu().numpy().reshape(-1)
             
         # 获取真实值 (原始量纲)
-        targets_np = raw_values[:input_len, -1] 
+        targets_np = raw_values[args.seq_len : args.seq_len + args.pred_len, -1] 
 
         # 反归一化预测值
         if scaler:

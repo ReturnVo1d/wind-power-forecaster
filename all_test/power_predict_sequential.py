@@ -13,8 +13,11 @@ matplotlib.use('Agg')
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from datetime import datetime
-
-# 显式导入 StandardScaler
+import sys
+current_file_path = os.path.abspath(__file__)
+current_dir = os.path.dirname(current_file_path)
+project_root = os.path.dirname(current_dir)
+sys.path.append(project_root)
 from utils import Logger, StandardScaler
 from dataset import WindPowerDataset
 
@@ -22,20 +25,20 @@ def get_args():
     parser = argparse.ArgumentParser(description='TSMixer Prediction with High-Res Energy Calculation')
     
     # 基础配置
-    parser.add_argument('--checkpoint_dir', type=str, default='checkpoints/20251231_100710', help='检查点文件夹路径')
-    parser.add_argument('--data_path', type=str, default='datasets/1302110702/1302110702.csv', help='模型输入的对齐数据路径(6h)')
+    parser.add_argument('--checkpoint_dir', type=str, default='checkpoints/long_soda', help='检查点文件夹路径')
+    parser.add_argument('--data_path', type=str, default='datasets/1301110503/1301110503.csv', help='(已失效，自动从ckpt推断) 模型输入的对齐数据路径')
     parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
     
     # 真实电量计算配置
-    parser.add_argument('--use_raw_power', default=True,action='store_true', help='开关：是否利用高频数据修正总电量数值')
-    parser.add_argument('--raw_power_path', type=str, default='datasets/1302110702/1302110702_realPower.csv', 
+    parser.add_argument('--use_raw_power', default=False,action='store_true', help='开关：是否利用高频数据修正总电量数值')
+    parser.add_argument('--raw_power_path', type=str, default='datasets/1301110503/1301110503_realPower.csv', 
                         help='原始高频功率数据路径')
     
     return parser.parse_args()
 
 def calculate_energy(power_array, timestamps):
     """
-    通用电量计算模块
+    电量计算
     """
     ts = pd.to_datetime(timestamps)
     ts_seconds = ts.view('int64') // 10**9
@@ -104,7 +107,7 @@ def predict_sequential():
     args_p = get_args()
     device = args_p.device
     
-    # 1. 加载配置
+    # 1. 加载配置 (获取训练时的 args，包含 capacity 和 data_path)
     config_path = os.path.join(args_p.checkpoint_dir, "config.json")
     with open(config_path, 'r') as f:
         train_args_dict = json.load(f)
@@ -114,7 +117,25 @@ def predict_sequential():
     log_path = os.path.join(run_dir, "energy_predict_final.log")
     logger = Logger(log_path)
     
+    # [核心修改] 自动推断 station_id 和 data_path
+    train_data_path_orig = getattr(args, 'data_path', '')
+    if train_data_path_orig:
+        # 提取文件名作为 station_id (例如 datasets/.../1301110503.csv -> 1301110503)
+        station_id = os.path.splitext(os.path.basename(train_data_path_orig))[0]
+        # 自动构建路径
+        auto_data_path = f"datasets/{station_id}/{station_id}.csv"
+        # 覆盖 args_p 中的路径
+        args_p.data_path = auto_data_path
+        logger.info(f"Auto-detected Station ID: {station_id}")
+        logger.info(f"Auto-set Data Path: {args_p.data_path}")
+    else:
+        # 兜底逻辑
+        logger.info("Warning: Could not find 'data_path' in checkpoint config. Using command line argument.")
+        station_id = "prediction_results" # 默认名
+    # =================================================================
+
     logger.info(f"Starting Prediction. Raw Power Mode: {args_p.use_raw_power}")
+    logger.info(f"Using Training Capacity: {args.capacity}")
 
     # 2. 数据准备
     df = pd.read_csv(args_p.data_path)
@@ -123,9 +144,9 @@ def predict_sequential():
     time_column = df.iloc[:, 0].values
     raw_data = df.iloc[:, 1:].values.astype(float)
     
-    train_size = int(len(raw_data) * 0.8)
-    test_data = raw_data[train_size:]
-    test_times = time_column[train_size:]
+    train_val_size = int(len(raw_data) * 0.8)+int(len(raw_data) * 0.1)
+    test_data = raw_data[train_val_size:]
+    test_times = time_column[train_val_size:]
     
     # 3. 归一化 (包含维度自动修复逻辑)
     scaler = None
@@ -142,7 +163,7 @@ def predict_sequential():
             logger.info(f"WARNING: Dimension mismatch! Data has {actual_dim} cols, Scaler expects {expected_dim} cols.")
             logger.info("Attempting to slice data to match scaler (Assumes last col is Target, first N-1 are features).")
             
-            # 策略：取前 (expected_dim - 1) 列作为特征，取最后一列作为 Target
+            # 取前 (expected_dim - 1) 列作为特征，取最后一列作为 Target
             # 这样可以丢弃中间多余的特征列
             feature_cols = test_data[:, :expected_dim-1]
             target_col = test_data[:, -1:]
@@ -188,7 +209,8 @@ def predict_sequential():
             x_hist = x_hist.unsqueeze(0).to(device)
             x_ex_hist = x_ex_hist.unsqueeze(0).to(device)
             x_ex_fut = x_ex_fut.unsqueeze(0).to(device)
-            x_stat = torch.zeros((1, args.static_channels)).to(device)
+            # x_stat = torch.zeros((1, args.static_channels)).to(device) # 之前错误的置0操作已删除
+            x_stat = x_stat.unsqueeze(0).to(device) # 正确使用数据集返回的 x_stat
             
             pred = model(x_hist, x_ex_hist, x_ex_fut, x_stat)
             
@@ -212,6 +234,21 @@ def predict_sequential():
 
     final_preds[final_preds < 0] = 0
     final_targets_lowres[final_targets_lowres < 0] = 0
+
+    # =================================================================
+    # [新增] 输出完整预测序列 CSV (文件名修改)
+    # =================================================================
+    logger.info("Saving complete prediction sequence to CSV...")
+    results_df = pd.DataFrame({
+        'time': final_times_raw,
+        'actual_power': final_targets_lowres,
+        'predicted_power': final_preds
+    })
+    
+    # 修改文件名使用 station_id
+    results_csv_path = os.path.join(run_dir, f"{station_id}.csv")
+    results_df.to_csv(results_csv_path, index=False)
+    logger.info(f"Prediction results saved to: {results_csv_path}")
 
     # =================================================================
     # 电量计算
@@ -254,13 +291,26 @@ def predict_sequential():
         plot_times = pd.to_datetime(final_times_raw)
 
     # --- 图 1: 功率 (Power) ---
-    plt.figure(figsize=(30, 8))
+    plt.figure(figsize=(70, 8))
     plt.plot(plot_times, final_targets_lowres, label='Actual Power (Low Res)', color='green', alpha=0.6, linewidth=1.5)
     plt.plot(plot_times, final_preds, label='Predicted Power', color='red', linestyle='--', alpha=0.8, linewidth=1.5)
     
     plt.ylabel("Power (kW)", fontsize=14)
+    
+    # ------------------ [修改开始] 增加准确率计算与显示 ------------------
     rmse = np.sqrt(np.mean((final_preds - final_targets_lowres) ** 2))
-    plt.title(f"Power Prediction | RMSE: {rmse:.2f} kW", fontsize=16)
+    mae = np.mean(np.abs(final_preds - final_targets_lowres))
+    
+    # 尝试从 args 中获取 capacity，如果不存在则使用测试集最大值兜底
+    cap_val = getattr(args, 'capacity', None)
+    if cap_val is None or cap_val <= 0:
+        cap_val = np.max(final_targets_lowres)
+        
+    accuracy = (1 - (rmse / cap_val)) * 100
+    
+    plt.title(f"Power Prediction | RMSE: {rmse:.2f} kW | MAE: {mae:.2f} kW | Accuracy: {accuracy:.2f}%", fontsize=16)
+    # ------------------ [修改结束] ---------------------------------------
+    
     plt.legend(loc='upper left', fontsize=12)
     plt.grid(True, alpha=0.3)
     plt.gca().xaxis.set_major_formatter(mdates.DateFormatter('%m-%d %H:%M'))
@@ -270,7 +320,7 @@ def predict_sequential():
     plt.close()
 
     # --- 图 2: 电量 (Energy) ---
-    plt.figure(figsize=(30, 8))
+    plt.figure(figsize=(70, 8))
     
     # 这里的曲线依然是 act_cum_e_plot (低频)，但标题里的数值是 total_act_energy_val (可能来自高频)
     plt.plot(plot_times, act_cum_e_plot, label='Actual Cumulative Energy (Aligned)', color='darkgreen', linewidth=2)

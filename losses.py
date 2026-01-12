@@ -23,7 +23,7 @@ class LossFactory:
         
         elif name == 'huber':
             # Huber Loss 对异常值不敏感，适合噪声大的数据
-            return nn.HuberLoss(delta=1.0)
+            return nn.HuberLoss(delta=0.2)
             
         elif name == 'smooth_l1':
             return nn.SmoothL1Loss()

@@ -1,4 +1,5 @@
 #生成训练数据集
+import argparse
 import os
 import numpy as np
 import pandas as pd
@@ -7,14 +8,40 @@ import warnings
 # 忽略插值可能产生的无关警告
 warnings.filterwarnings('ignore')
 
-# ==============================================================================
-# 1. 全局配置参数
-# ==============================================================================
-# 路径配置
-FORECAST_FILE = r'/datasets/1301110503/1301110503_ec_history_weather.csv'
-POWER_FILE = r'datasets/1301110503/cleaned_output_20240101_20251104_1301110503.csv'
-OUTPUT_DIR = r'datasets/1301110503'
-OUTPUT_FILENAME = '1301110503.csv'
+# 1. 获取当前脚本所在的绝对目录 (.../dataset_generation)
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 2. 获取项目根目录 (即 SCRIPT_DIR 的上一级 .../TSmixer)
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+parser = argparse.ArgumentParser()
+parser.add_argument('--dataset_id', type=str,default='1301110503')
+parser.add_argument('--root_dir', type=str,default='datasets/1301110503')
+args = parser.parse_args()
+DATASET_ID = args.dataset_id
+ROOT_DIR = args.root_dir
+# DATASET_ID = '1301110503'
+# 3. 拼接路径 (根据截图修正了文件名)
+# 气象数据路径
+FORECAST_FILE = os.path.join(
+    PROJECT_ROOT, 
+    ROOT_DIR, 
+    DATASET_ID+'_ec_history_weather.csv'
+)
+
+POWER_FILE = os.path.join(
+    PROJECT_ROOT, 
+    ROOT_DIR, 
+    DATASET_ID+'_realPower.csv'
+)
+
+# 输出目录
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, ROOT_DIR)
+OUTPUT_FILENAME = DATASET_ID+'.csv'
+
+# 打印路径检查 (调试用)
+print(f"脚本位置: {SCRIPT_DIR}")
+print(f"气象文件: {FORECAST_FILE}")
+print(f"功率文件: {POWER_FILE}")
 
 #列名映射
 FORECAST_COL_MAP = {
@@ -49,15 +76,15 @@ FORECAST_COL_MAP = {
 }
 
 # 功率文件列名配置
-POWER_TIME_COL = 'datatime'      # 时间列名
-POWER_VAL_COL = 'scada_power'     # 功率列名 (OT)
+POWER_TIME_COL = 'dtime'      # 时间列名
+POWER_VAL_COL = 'instant'     # 功率列名 (OT)
 TARGET_COL_NAME = 'Actual_Power' 
 
 
 TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 
 # --- 特征筛选配置 ---
-MISSING_THRESHOLD = 0.30     
+MISSING_THRESHOLD = 0.10     
 TOP_N_FEATURES = 2  #保留相关性topN的特征      
 ENABLE_PHYSICS_AUGMENTATION = True #强制保留开关
 
@@ -156,7 +183,7 @@ def load_power_data(file_path):
     try:
         df = pd.read_csv(file_path, encoding='GB2312')
     except:
-        df = pd.read_csv(file_path, encoding='GBK')
+        df = pd.read_csv(file_path, encoding='utf-8-sig')
 
     # 清除列名空格
     df.columns = df.columns.str.strip()

@@ -1,6 +1,7 @@
 '''
 生成测试使用的数据，输出多个csv文件，每个包含185时间步的数据，模拟实际预测时的数据模式。
 '''
+import argparse
 import os
 import pandas as pd
 import numpy as np
@@ -10,8 +11,12 @@ from tqdm import tqdm
 warnings.filterwarnings('ignore')
 
 # ================= 配置区域 =================
-DATASET_ID = '1301110503'  
-ROOT_DIR = os.path.join('datasets', DATASET_ID)
+parser = argparse.ArgumentParser()
+parser.add_argument('--dataset_id', type=str,default='1301110503')
+parser.add_argument('--root_dir', type=str,default='datasets/1301110503')
+args = parser.parse_args()
+DATASET_ID = args.dataset_id
+ROOT_DIR = args.root_dir
 
 # 1. 动态生成文件路径
 RAW_FORECAST_FILE = os.path.join(ROOT_DIR, f'{DATASET_ID}_ec_history_weather.csv')
@@ -31,8 +36,8 @@ TRAIN_RATIO = 0.8      # 训练集占比，用于确定 Test 开始时间
 # 时间列名 -> 'date'
 # 功率值列名 ->  'OT'
 POWER_COL_MAP = { 
-    'time_col_raw': 'datatime',   
-    'power_col_raw': 'scada_power' # 根据实际csv修改
+    'time_col_raw': 'dtime',   
+    'power_col_raw': 'instant' # 根据实际csv修改
 }
 
 # 列名映射
@@ -106,7 +111,7 @@ def calculate_wind_from_uv(df):
 def main():
     if not os.path.exists(OUTPUT_PARENT_DIR): os.makedirs(OUTPUT_PARENT_DIR)
     
-    log_f = open(LOG_FILE_PATH, 'w', encoding='utf-8')
+    log_f = open(LOG_FILE_PATH, 'w', encoding='utf-8-sig')
     def log(msg):
         log_f.write(msg + "\n")
 
@@ -120,7 +125,7 @@ def main():
     # 3. 读取并处理 功率数据
     print("读取功率数据...")
     try: df_power = pd.read_csv(RAW_POWER_FILE, encoding='GB2312')
-    except: df_power = pd.read_csv(RAW_POWER_FILE, encoding='GBK')
+    except: df_power = pd.read_csv(RAW_POWER_FILE, encoding='utf-8-sig')
     
     # [修改点] 使用配置好的 POWER_COL_MAP 进行重命名
     df_power.columns = df_power.columns.str.strip()
@@ -147,7 +152,7 @@ def main():
     # 4. 读取并处理 气象预报数据
     print("读取气象预报数据...")
     try: df_weather = pd.read_csv(RAW_FORECAST_FILE, encoding='GBK')
-    except: df_weather = pd.read_csv(RAW_FORECAST_FILE, encoding='UTF-8')
+    except: df_weather = pd.read_csv(RAW_FORECAST_FILE, encoding='UTF-8-sig')
     
     df_weather.columns = df_weather.columns.str.strip()
     df_weather = df_weather.rename(columns=FORECAST_COL_MAP)
